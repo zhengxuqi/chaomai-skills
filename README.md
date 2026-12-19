@@ -5,16 +5,22 @@
 在支持 Skill 的本机 Codex 里发送下面这条指令。
 
 ```text
-请使用 $skill-installer 从 https://github.com/zhengxuqi/chaomai-skills/tree/v1.0.0/pdd-after-sales-analysis 下载并安装拼多多售后分析 Skill，已有版本请先保留。
+请用 $skill-installer 从 https://github.com/zhengxuqi/chaomai-skills/tree/v1.1.0/pdd-after-sales-analysis 下载并安装拼多多售后分析 Skill。
 ```
 
 安装后新开一个对话。默认 HTML 报告需要 Python 3.10 或更高版本。完整操作步骤见 [SKILL.md](pdd-after-sales-analysis/SKILL.md)。
 
+### 升级到 v1.1.0
+
+新版按天并行提取聊天并显示进度。提取中断后，保留原临时目录并在两小时内用原参数重试。程序重新核验权限，复用已完成的历史日。当天数据、订单和售后会重新查询。
+
+已安装的用户可以让自己的 AI 客户端从上面的版本地址更新 `pdd-after-sales-analysis`，确认自定义文件已备份后再替换。新开对话加载新版，原有有效凭据可继续使用。正在运行的旧任务无法直接恢复到新版。
+
 ### 绑定个人权限
 
-1. 登录超迈 BI 的个人 MCP 连接页，在第 2 步核对授权的接口和店铺。
-2. 生成个人令牌，按第 3 步的说明在本机打开配置工具。
-3. 点击「复制连接码」，只在 Windows 本机终端的隐藏输入提示处粘贴。不要将连接码或令牌发给 AI 或其他人。
+1. 在超迈 BI 的个人 MCP 连接页打开第 2 步，生成或选择本人的令牌。
+2. 若不希望凭据留在对话记录里，展开「手动配置」，在 Windows 本机终端运行配置工具。
+3. 点击「复制连接码」，仅粘贴到终端的隐藏输入提示。保管好连接码和令牌，切勿转发。
 
 安装不授予数据访问权限。没有授权时请联系 BI 管理员。报告仅供授权人员在本机使用。
 

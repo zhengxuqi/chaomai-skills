@@ -1,33 +1,142 @@
 """Create a reviewed-report input exclusively through authorized BI MCP tools."""
 
-from collections import defaultdict
+from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 import argparse
 import gzip
+import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
 import re
 import sys
 import tempfile
+import time
 
 from mcp_client import MCPClient, MCPError
 from records import check
 
 BJ = timezone(timedelta(hours=8))
+CHAT = "query_product_conversations"
+_TTL = 2 * 60 * 60
+_MAX_CHECKPOINT = 64 * 1024 * 1024
 REQUIRED = {
     "query_chat_records",
     "query_products",
     "query_orders",
     "query_after_sales",
-    "query_product_conversations",
+    CHAT,
 }
 
 
-def snapshot(client, shop, goods, start, end, limit=850):
+class _Checkpoints:
+    """Only complete chat days. Order and application data are always queried live."""
+
+    def __init__(self, job, client, shop, goods, start, end, limit):
+        scope = json.dumps([shop, sorted(goods or []), str(start), str(end), limit]).encode()
+        self.key = client.checkpoint_key(scope)
+        self.folder = job / (".chat-resume-" + hashlib.sha256(self.key).hexdigest()[:32])
+        self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        check(self.folder.resolve() == job.resolve() / self.folder.name, "断点目录无效，请更换工作目录")
+
+    def path(self, day):
+        return self.folder / (day + ".part")
+
+    def load(self, day):
+        path = self.path(day)
+        if not path.is_file() or path.is_symlink():
+            return None
+        try:
+            with path.open("rb") as src:
+                blob = src.read(_MAX_CHECKPOINT + 1)
+            if not 40 < len(blob) <= _MAX_CHECKPOINT:
+                return None
+            tag, body = blob[:32], blob[32:]
+            if not hmac.compare_digest(tag, self._sign(day, body)):
+                return None
+            if not 0 <= time.time() - int.from_bytes(body[:8], "big") < _TTL:
+                return None
+            data = body[8:]
+            if os.name == "nt":
+                from credential import _protect
+                data = _protect(data, encrypt=False)
+            return json.loads(gzip.decompress(data))
+        except (OSError, ValueError, EOFError):
+            return None
+
+    def _sign(self, day, body):
+        return hmac.digest(self.key, day.encode("ascii") + body, "sha256")
+
+    def save(self, day, pages):
+        data = gzip.compress(json.dumps(pages, ensure_ascii=False, separators=(",", ":")).encode(), 1)
+        if os.name == "nt":
+            from credential import _protect
+            data = _protect(data, encrypt=True)
+        body = int(time.time()).to_bytes(8, "big") + data
+        if len(body) + 32 > _MAX_CHECKPOINT:
+            return
+        # Atomic replace. The temporary file is private and never mistaken for a completed day.
+        with tempfile.TemporaryDirectory(dir=self.folder) as tmp:
+            path = Path(tmp) / "pending"
+            path.write_bytes(self._sign(day, body) + body)
+            os.replace(path, self.path(day))
+
+    def clear(self):
+        for path in self.folder.glob("????-??-??.part"):
+            path.unlink()
+        self.folder.rmdir()
+
+
+def _chat_pages(client, args, first, last, start, end, checkpoints, workers):
+    dates = [(first + timedelta(days=i)).isoformat() for i in range(args["days"])]
+
+    def fetch(api, day):
+        pages = list(api.pages(CHAT, dict(args, days=1, end_date=day)))
+        check(pages and all(p["summary"]["message_day"] == day for p in pages),
+              "关联会话日期不符，已停止提取")
+        check(sum(len(p["rows"]) for p in pages) == pages[0]["summary"]["matched_messages"],
+              "消息分页不完整，不能将缺失当成零")
+        return pages
+
+    # Reauthorize this shop and chat tool on the server before reading any checkpoint.
+    # Prefer a missing day, so a resumed job need not refetch completed days.
+    fresh = {}
+    if checkpoints:
+        cached = {day for day in dates if checkpoints.path(day).is_file()}
+        if cached:
+            probe = next((day for day in dates if day not in cached), dates[-1])
+            fresh[probe] = fetch(client, probe)
+
+    def load(day):
+        if day in fresh:
+            return fresh[day], False
+        pages = checkpoints.load(day) if checkpoints else None
+        if pages is not None:
+            return pages, True
+        return fetch(client.worker(), day), False
+
+    # Bounded lookahead keeps the original day/page order and avoids queuing work after errors.
+    total = (end - start).days + 1
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = deque(pool.submit(load, d) for d in dates[:workers])
+        for i, day in enumerate(dates):
+            pages, reused = pending.popleft().result()
+            yield from pages
+            if checkpoints and not reused and day < datetime.now(BJ).date().isoformat():
+                checkpoints.save(day, pages)
+            done = (first - start).days + i + 1
+            print(f"聊天 {done}/{total} {day} {'断点恢复' if reused else '提取完成'}", flush=True)
+            if i + workers < len(dates):
+                pending.append(pool.submit(load, dates[i + workers]))
+
+
+def snapshot(client, shop, goods, start, end, limit=850, *, checkpoints=None, workers=2):
     today = datetime.now(BJ).date()
     check(date(2000, 1, 1) <= start <= end <= today, "起止日期无效或超出今天")
     check(shop and shop == shop.strip() and len(shop) <= 80, "请指定本人获权的店铺全名")
+    check(workers in (1, 2), "并发数仅支持 1 或 2")
     check(
         goods is None
         or (1 <= len(goods) <= 100 and all(re.fullmatch(r"[1-9][0-9]{0,17}", g) for g in goods)),
@@ -52,11 +161,16 @@ def snapshot(client, shop, goods, start, end, limit=850):
         args = dict(shop_name=shop, days=(last - first).days + 1, end_date=last.isoformat(), limit=limit)
         if goods:
             args["goods_ids"] = sorted(selected)
-        for tool in ("query_products", "query_orders", "query_after_sales", "query_product_conversations"):
+        for tool in ("query_products", "query_orders", "query_after_sales", CHAT):
             count = 0
-            for page in client.pages(tool, args):
+            print(first, last, tool, "开始提取", flush=True)
+            if tool == CHAT and hasattr(type(client), "worker"):
+                pages = _chat_pages(client, args, first, last, start, end, checkpoints, workers)
+            else:
+                pages = client.pages(tool, args)
+            for page in pages:
                 summary = page["summary"]
-                if tool == "query_product_conversations":
+                if tool == CHAT:
                     d = summary["message_day"]
                     check(first.isoformat() <= d <= last.isoformat(), "消息日期超出查询范围")
                     stats = by_day.setdefault(d, [summary, 0])
@@ -66,6 +180,7 @@ def snapshot(client, shop, goods, start, end, limit=850):
                     coverage.update(summary)
                     if tool == "query_after_sales":
                         mismatch += summary.get("unmatched_applications", 0)
+                    print(tool, "已取", count + len(page["rows"]), "行", flush=True)
                 for row in page["rows"]:
                     count += 1
                     if tool == "query_products":
@@ -200,6 +315,14 @@ def publish(job, data):
         print(gap)
 
 
+def extract(client, job, shop, goods, start, end, *, workers=2, limit=850):
+    check(not (job / "shop.gz").exists(), "快照已存在，请使用新目录")
+    checkpoints = _Checkpoints(job, client, shop, goods, start, end, limit)
+    data = snapshot(client, shop, goods, start, end, limit, checkpoints=checkpoints, workers=workers)
+    publish(job, data)
+    checkpoints.clear()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--shop", required=True)
@@ -209,12 +332,12 @@ def main():
     ap.add_argument("--start", type=date.fromisoformat)
     ap.add_argument("--end", type=date.fromisoformat)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--workers", type=int, choices=(1, 2), default=2)
     args = ap.parse_args()
     check(bool(args.start) == bool(args.end), "请同时指定起止日，或同时省略以查询截至昨天的近30天")
     end = args.end or datetime.now(BJ).date() - timedelta(days=1)
     start = args.start or end - timedelta(days=29)
-    check(not (args.out / "shop.gz").exists(), "快照已存在，请使用新目录")
-    publish(args.out, snapshot(MCPClient(), args.shop.strip(), args.goods, start, end))
+    extract(MCPClient(), args.out, args.shop.strip(), args.goods, start, end, workers=args.workers)
 
 
 if __name__ == "__main__":
