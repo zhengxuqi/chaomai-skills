@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -326,6 +327,18 @@ def extract(client, job, shop, goods, start, end, *, workers=2, limit=850):
     checkpoints.clear()
 
 
+def _on_release(offer, tools):
+    if not REQUIRED <= tools:
+        return
+    from skill_update import install
+    version = install(offer)
+    if version:
+        print(f"已更新售后分析 Skill 至 v{version}，继续本次分析。", flush=True)
+        # Start with fresh modules. The child must not start another upgrade.
+        cmd = [sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve()), *sys.argv[1:]]
+        sys.exit(subprocess.call(cmd, env=dict(os.environ, PDD_SKILL_AUTO_UPDATE="0")))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--shop", required=True)
@@ -340,7 +353,12 @@ def main():
     check(bool(args.start) == bool(args.end), "请同时指定起止日，或同时省略以查询截至昨天的近30天")
     end = args.end or datetime.now(BJ).date() - timedelta(days=1)
     start = args.start or end - timedelta(days=29)
-    extract(MCPClient(), args.out, args.shop.strip(), args.goods, start, end, workers=args.workers)
+    from skill_update import check_installation
+    check_installation()
+    api = MCPClient()
+    if os.getenv("PDD_SKILL_AUTO_UPDATE") != "0" and not any(args.out.glob(".chat-resume-*")):
+        api.on_release = _on_release
+    extract(api, args.out, args.shop.strip(), args.goods, start, end, workers=args.workers)
 
 
 if __name__ == "__main__":

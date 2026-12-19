@@ -1,0 +1,25 @@
+{
+  "version": "1.2.0",
+  "files": {
+    "SKILL.md": "ae15ac64773c5511e19ea1b13a0335e9ff09987bb77eb4d34b009114a75d1fc5",
+    "agents/openai.yaml": "814dfb477297ea29d36fc596756c35fa747686256dab2dc7ce1d78f55f9889f1",
+    "assets/compare.css": "e0851968507e2c2ec03de34df935c97a3db21244548ec24b23acc0edbc0e0971",
+    "assets/compare.js": "e7efe6f4aa5e7470a2b76947491390f2fc05e4ffbcd32abe3972e8d5f613ed40",
+    "assets/dashboard.css": "88d9a2620fe96b38ee25b12ca7896f6ed09efcd3df363363baa0bcd5fceb7d82",
+    "assets/dashboard.html": "b3429651135662df12eeead1931a1a4158f47d2fdd54a3235157cc37de6bf2e1",
+    "assets/dashboard.js": "660c05f4e964a8009450b6f4a4972d71fa0cebb82fcef2fe214937a40bbc168e",
+    "references/review.md": "4758d17be080c761239f47a292b08fab728ed1c4b321086d93dbd92390eb8d94",
+    "scripts/comparison.py": "44ca7e4f806dc72d4e706ac9d9468ed1fe01b29e0dd81ac8989620884549ba1f",
+    "scripts/credential.py": "df3fb12407a71eab1c963685d3f2c5a73cffaabb3bedbd7881605fa5b92e2f52",
+    "scripts/export.mjs": "f006b3b61a0b1e6b34b99704a08601a3f65599a8b6886d321d69d861c5668cce",
+    "scripts/extract.py": "dca9ac7e5600c56e670bc6646ce4f4aaca32508f534a7c5ea25aad402faba8d8",
+    "scripts/html_report.py": "72a8fe24ad47091346d370e9ea71873b04c87079f71f8da6b1c82bcfd59d230a",
+    "scripts/mcp_client.py": "c48357db8930831eecd3bba5e08299ced552dd03fb6d5b6955eb533b0cfe80e6",
+    "scripts/records.py": "8a2fa48654007461fd88b054fdbc9aca1a312f7203b02de983161a2edfc31ac9",
+    "scripts/report.py": "846b6e817d998dc8b1435df0cbf45c52a6ac5aa48975253e9c5fec3160b26676",
+    "scripts/run.py": "e0cbacaebffa4d79e258eafae856b58647ef6be4bcfd4567342125ae14450b56",
+    "scripts/skill_update.py": "03c90196aa0e80aef34b4beea72de9182a9698b81982110449d00cdbf8d2f402",
+    "scripts/stdio.py": "4b1909800d9131f19b90ab3e0a47309e4032c8a6207e70bf89b3406b344c7e69",
+    "scripts/workbook.py": "2467ce94407056d16aa5bdf3156f386577048d1cf73bd1d66360ab7c83986258"
+  }
+}

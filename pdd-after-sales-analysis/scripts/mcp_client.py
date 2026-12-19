@@ -16,6 +16,8 @@ from threading import Lock
 import time
 from urllib.parse import urlsplit
 
+from skill_update import VERSION
+
 
 _ASSETS = Path(__file__).resolve().parents[1] / "assets"
 # Bind both the service URL and the trust root to this release. The public
@@ -220,6 +222,8 @@ class MCPClient:
         self._id = 0
         self._tls = None
         self._quota = _QueryQuota()
+        self.on_release = None
+        self._release = None
 
     def worker(self):
         # Stateless service. Reuse discovery and quota, never mutable request state.
@@ -249,6 +253,8 @@ class MCPClient:
         }
         if protocol:
             headers["MCP-Protocol-Version"] = protocol
+        if self.on_release and payload.get("method") == "initialize":
+            headers["X-Chaomai-Pdd-Update"] = "1"
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
         if len(body) > 32768:
             raise MCPError("MCP 请求过大，请减少查询参数。")
@@ -290,14 +296,17 @@ class MCPClient:
                 return None
             if headers.get("content-type", "").partition(";")[0].lower().strip() != "application/json":
                 raise MCPError(_BAD_REPLY)
-            return _read_result(body, self._id)
+            result = _read_result(body, self._id)
+            if method == "initialize":
+                self._release = headers.get("x-chaomai-pdd-release")
+            return result
 
     def connect(self) -> set[str]:
         self._tools = self._protocol = None
         session = self._rpc("initialize", {
             "protocolVersion": _VERSIONS[0],
             "capabilities": {},
-            "clientInfo": {"name": "pdd-after-sales-analysis", "version": "1.1.0"},
+            "clientInfo": {"name": "pdd-after-sales-analysis", "version": VERSION},
         })
         if session.get("protocolVersion") not in _VERSIONS:
             raise MCPError("当前 BI MCP 协议版本不兼容。")
@@ -309,6 +318,8 @@ class MCPClient:
         ):
             raise MCPError(_BAD_REPLY)
         self._tools = frozenset(t["name"] for t in tools)
+        if self.on_release and self._release:
+            self.on_release(self._release, self._tools)
         return set(self._tools)
 
     def call(self, name, args) -> dict:

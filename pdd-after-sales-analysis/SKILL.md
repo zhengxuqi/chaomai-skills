@@ -9,7 +9,9 @@ description: 分析拼多多单品、多款商品或全店的订单、客服聊�
 
 ## 安装和个人授权
 
-当前版本为 v1.1.0。安装后检查 SKILL.md、scripts、assets 和 references 目录是否齐全，新开对话加载 Skill。默认生成 HTML 只需 Python 3.10+，无须安装数据库驱动或另行注册 MCP 服务器。WorkBuddy 等客户端使用其实际安装的 Skill 目录。
+当前版本为 v1.2.0。安装后检查 SKILL.md、release.json、scripts、assets 和 references 是否齐全，新开对话加载 Skill。默认生成 HTML 只需 Python 3.10+，无须安装数据库驱动或另行注册 MCP 服务器。WorkBuddy 等客户端使用其实际安装的 Skill 目录。
+
+新分析由 extract.py 随 BI 连接检查版本，发现更高版本时从公开 GitHub 下载，按 BI 指定的清单校验后继续分析。保留已有个人配置、服务地址和证书。旧版首次升级需安装一次 v1.2.0 或更高版本。恢复断点、审阅和导出不触发更新。无法下载、校验失败或本地程序有改动时沿用原版。可用环境变量 `PDD_SKILL_AUTO_UPDATE=0` 关闭。不要另外下载脚本或把连接码发给 GitHub。
 
 新查询一律通过 BI 的 HTTPS MCP 使用员工个人令牌。受账号状态、BI 店铺、MCP 店铺及接口授权共同限制。完整分析须具备 `query_products`、`query_orders`、`query_after_sales`、`query_product_conversations` 和 `query_chat_records`。商品会话接口依赖聊天权限。缺少授权时列明所缺接口或店铺，请管理员核对，不改权限、不直连数据库、不借用他人令牌。
 
