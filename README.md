@@ -2,19 +2,21 @@
 
 ## 拼多多售后分析
 
-在支持 Skill 的本机 Codex 里发送下面这条指令。
+把下面的指令发给 WorkBuddy、Codex 等支持 Skill 的 AI 客户端。
 
 ```text
-请用 $skill-installer 从 https://github.com/zhengxuqi/chaomai-skills/tree/v1.1.0/pdd-after-sales-analysis 下载并安装拼多多售后分析 Skill。
+请从 https://github.com/zhengxuqi/chaomai-skills/tree/v1.2.0/pdd-after-sales-analysis 安装或更新拼多多售后分析 Skill，保留个人配置，不要显示令牌。
 ```
 
 安装后新开一个对话。默认 HTML 报告需要 Python 3.10 或更高版本。完整操作步骤见 [SKILL.md](pdd-after-sales-analysis/SKILL.md)。
 
-### 升级到 v1.1.0
+### 自动更新
 
-新版按天并行提取聊天并显示进度。提取中断后，保留原临时目录并在两小时内用原参数重试。程序重新核验权限，复用已完成的历史日。当天数据、订单和售后会重新查询。
+使用 v1.1.0 或更早版本的员工需要先按上面的指令升级一次。已有的有效个人配置可以继续使用。用内部 ZIP 安装且只保存了令牌的用户，请通过 BI 第 1 步的内部 ZIP 完成首次升级，保留原有连接设置。
 
-已安装的用户可以让自己的 AI 客户端从上面的版本地址更新 `pdd-after-sales-analysis`，确认自定义文件已备份后再替换。新开对话加载新版，原有有效凭据可继续使用。正在运行的旧任务无法直接恢复到新版。
+从 v1.2.0 起，新分析会在连接 BI 时检查是否有获准的新版本。只有需要更新时才会匿名访问 GitHub。客户端核对发布清单和文件摘要，预检通过后更新并继续原来的分析。更新不改个人凭据。网络异常、文件校验不符或本地程序有改动时会继续使用当前版本。设置环境变量 `PDD_SKILL_AUTO_UPDATE=0` 可关闭自动更新。
+
+中断后在两小时内用原临时目录和相同参数重试，可复用已完成的历史日聊天记录。恢复断点、审阅、导出时不会触发更新。
 
 ### 绑定个人权限
 
