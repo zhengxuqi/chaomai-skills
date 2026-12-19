@@ -78,15 +78,18 @@ class _Checkpoints:
         if len(body) + 32 > _MAX_CHECKPOINT:
             return
         # Atomic replace. The temporary file is private and never mistaken for a completed day.
-        with tempfile.TemporaryDirectory(dir=self.folder) as tmp:
-            path = Path(tmp) / "pending"
-            path.write_bytes(self._sign(day, body) + body)
-            os.replace(path, self.path(day))
+        with tempfile.NamedTemporaryFile(dir=self.folder, prefix=day + "-", suffix=".pending", delete=False) as tmp:
+            tmp.write(self._sign(day, body) + body)
+        os.replace(tmp.name, self.path(day))
 
     def clear(self):
-        for path in self.folder.glob("????-??-??.part"):
-            path.unlink()
-        self.folder.rmdir()
+        # A forced stop may leave an unfinished write. Never load it or delete unrelated files.
+        for pattern in ("????-??-??.part", "????-??-??-*.pending"):
+            for path in self.folder.glob(pattern):
+                if path.is_file() or path.is_symlink():
+                    path.unlink()
+        if not any(self.folder.iterdir()):
+            self.folder.rmdir()
 
 
 def _chat_pages(client, args, first, last, start, end, checkpoints, workers):
