@@ -1,14 +1,18 @@
 """Read-only client for the company's stateless, JSON Streamable HTTP MCP service."""
 
+from collections import deque
+from copy import copy
 from datetime import date
 import base64
 import hashlib
+import hmac
 import http.client
 import json
 import os
 from pathlib import Path
 import re
 import ssl
+from threading import Lock
 import time
 from urllib.parse import urlsplit
 
@@ -182,6 +186,32 @@ def _check_page(name, args, page):
     return start, end
 
 
+class _QueryQuota:
+    """One sliding window shared by the order and conversation readers of a job."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.starts = deque(maxlen=40)
+        self.last_backoff = 0
+
+    def acquire(self):
+        with self.lock:
+            if len(self.starts) == self.starts.maxlen:
+                delay = self.starts[0] + 60.5 - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+            started = time.monotonic()
+            self.starts.append(started)
+            return started
+
+    def backoff(self, started, delay):
+        # Pause both workers once if their in-flight requests hit the same 429.
+        with self.lock:
+            if started >= self.last_backoff:
+                time.sleep(delay)
+                self.last_backoff = time.monotonic()
+
+
 class MCPClient:
     def __init__(self, token=None):
         self._token, self._endpoint, self._trust = _connection(_token() if token is None else token)
@@ -189,6 +219,17 @@ class MCPClient:
         self._tools = None
         self._id = 0
         self._tls = None
+        self._quota = _QueryQuota()
+
+    def worker(self):
+        # Stateless service. Reuse discovery and quota, never mutable request state.
+        other = copy(self)
+        other._tls = None
+        return other
+
+    def checkpoint_key(self, scope):
+        domain = b"pdd-snapshot-v1\0" + _PROFILE_DIGEST.encode("ascii") + b"\0"
+        return hmac.digest(self._token.encode("ascii"), domain + scope, "sha256")
 
     def _post(self, payload, *, protocol):
         """The only network transport. HTTPSConnection never follows redirects."""
@@ -225,6 +266,7 @@ class MCPClient:
             self._id += 1
             payload["id"] = self._id
         for attempt in range(3):
+            started = self._quota.acquire() if method == "tools/call" else time.monotonic()
             try:
                 status, headers, body = self._post(payload, protocol=self._protocol)
             except ssl.SSLError:
@@ -239,7 +281,8 @@ class MCPClient:
             if status == 429 and attempt < 2:
                 wait = headers.get("retry-after", "")
                 # BI limits each employee to 40 queries over a rolling 60 seconds.
-                time.sleep(max(1, min(int(wait), 120)) if re.fullmatch(r"[0-9]{1,3}", wait) else 61)
+                delay = max(1, min(int(wait), 120)) if re.fullmatch(r"[0-9]{1,3}", wait) else 61
+                self._quota.backoff(started, delay)
                 continue
             if status != (202 if notify else 200):
                 raise MCPError(_HTTP_ERRORS.get(status, "BI MCP 未正常响应，请检查服务和网络。"))
@@ -254,7 +297,7 @@ class MCPClient:
         session = self._rpc("initialize", {
             "protocolVersion": _VERSIONS[0],
             "capabilities": {},
-            "clientInfo": {"name": "pdd-after-sales-analysis", "version": "1.0"},
+            "clientInfo": {"name": "pdd-after-sales-analysis", "version": "1.1.0"},
         })
         if session.get("protocolVersion") not in _VERSIONS:
             raise MCPError("当前 BI MCP 协议版本不兼容。")
