@@ -1,0 +1,309 @@
+"""Read-only client for the company's stateless, JSON Streamable HTTP MCP service."""
+
+from datetime import date
+import base64
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import ssl
+import time
+from urllib.parse import urlsplit
+
+
+_ASSETS = Path(__file__).resolve().parents[1] / "assets"
+# Bind both the service URL and the trust root to this release. The public
+# distribution contains only this digest, never the profile or a credential.
+_PROFILE_DIGEST = "5272961f61c5cf20829d01ee0497e5289402e8a3ee1caaa684d0b723042ff475"
+_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
+_WIDTHS = {
+    "query_products": 2, "query_orders": 10, "query_after_sales": 10,
+    "query_product_conversations": 11,
+}
+_MAX_RESPONSE = 6 * 1024 * 1024
+_CHAT_FIELDS = {"shop_name", "platform", "thread_id", "message_time", "sender_type", "content_type", "text"}
+_CURSOR = re.compile(r"[A-Za-z0-9_-]{1,1024}")
+_BAD_PAGE = "MCP 分页内容不完整或与查询条件不符，已停止生成报告。"
+_BAD_REPLY = "MCP 服务响应格式异常，请核实 BI 服务版本。"
+_HTTP_ERRORS = {
+    400: "MCP 请求无效，请核对商品、日期和分页条件。",
+    401: "个人 MCP 令牌无效或已撤销，请在 BI 个人 MCP 连接页核对。",
+    403: "当前账号或来源无权访问，请核对 BI 店铺、MCP 店铺和接口授权。",
+    404: "新版 BI MCP 接口未启用，请联系管理员。",
+    413: "MCP 数据页过大，请减少每页条数或缩小查询范围。",
+    429: "MCP 查询过于频繁，请稍后重试。",
+    503: "BI 数据源暂不可用，请稍后重试。",
+    504: "MCP 查询超时，请缩小日期或商品范围。",
+}
+
+
+class MCPError(Exception):
+    """Safe to display. Never include upstream payloads, credentials or local file contents."""
+
+
+def _token() -> str:
+    token = os.getenv("BI_MCP_TOKEN")
+    if not token:
+        path = os.getenv("BI_MCP_TOKEN_FILE")
+        local = os.getenv("LOCALAPPDATA")
+        if not path and not local:
+            raise MCPError("未配置个人 MCP 令牌，请设置 BI_MCP_TOKEN 或 BI_MCP_TOKEN_FILE。")
+        try:
+            if path:
+                with Path(path).open("rb") as handle:
+                    data = handle.read(6145)
+                if len(data) > 6144:
+                    raise ValueError
+                token = data.decode("utf-8-sig").strip()
+            else:
+                from credential import read_protected
+                token = read_protected()
+        except (OSError, ValueError, KeyError):
+            raise MCPError("请先在本机终端运行 Skill 的 scripts/credential.py 配置 BI 连接码。") from None
+    return token
+
+
+def _connection(code):
+    """Accept a private BI connection code or a locally provisioned profile."""
+    if not isinstance(code, str) or len(code) > 6144:
+        raise MCPError("请在 BI 个人 MCP 连接页重新复制连接码。")
+    try:
+        if code.startswith("cm1."):
+            _, packed, token = code.split(".")
+            if not re.fullmatch(r"[a-zA-Z0-9_-]+", packed):
+                raise ValueError
+            raw = base64.urlsafe_b64decode(packed + "=" * (-len(packed) % 4))
+            profile = json.loads(raw.decode("utf8"), object_pairs_hook=_unique)
+            if not isinstance(profile, dict) or set(profile) != {"url", "ca"}:
+                raise ValueError
+            url, pem = profile["url"], profile["ca"]
+        else:
+            token = code
+            if not re.fullmatch(r"bi_local_[A-Za-z0-9_-]{43}", token):
+                raise ValueError
+            url = (_ASSETS / "service-url.txt").read_text("ascii").strip()
+            pem = (_ASSETS / "chaomai-private-root-ca.crt").read_text("ascii")
+        if not isinstance(url, str) or not isinstance(pem, str):
+            raise ValueError
+        der = ssl.PEM_cert_to_DER_cert(pem.strip())
+        if ssl.DER_cert_to_PEM_cert(der).strip() != pem.strip().replace("\r\n", "\n"):
+            raise ValueError
+        digest = hashlib.sha256(url.encode("ascii") + b"\0" + der).hexdigest()
+        if digest != _PROFILE_DIGEST:
+            raise ValueError
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or not parsed.hostname or not parsed.port:
+            raise ValueError
+        if not re.fullmatch(r"bi_local_[A-Za-z0-9_-]{43}", token):
+            raise ValueError
+        return token, parsed, ssl.DER_cert_to_PEM_cert(der)
+    except (OSError, TypeError, ValueError, RecursionError):
+        raise MCPError("请从 BI 第 2 步选择“复制连接码”，在本机终端粘贴完整内容。") from None
+
+
+def _unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError
+    return obj
+
+
+def _invalid_constant(value):
+    raise ValueError
+
+
+def _read_result(body, rpc_id):
+    try:
+        obj = json.loads(body.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_invalid_constant)
+    except (ValueError, RecursionError):
+        raise MCPError(_BAD_REPLY) from None
+    if (not isinstance(obj, dict) or obj.get("jsonrpc") != "2.0"
+            or type(obj.get("id")) is not int or obj["id"] != rpc_id):
+        raise MCPError(_BAD_REPLY)
+    if "error" in obj:
+        raise MCPError("MCP 调用失败，请核对服务版本和查询参数。")
+    if not isinstance(obj.get("result"), dict):
+        raise MCPError(_BAD_REPLY)
+    return obj["result"]
+
+
+def _check_page(name, args, page):
+    chat = name == "query_chat_records"
+    data_key = "messages" if chat else "rows"
+    keys = {"from_date", "to_date", data_key, "next_cursor"}
+    if not chat:
+        keys.add("summary")
+    if not isinstance(page, dict) or page.keys() != keys:
+        raise MCPError(_BAD_PAGE)
+    rows = page[data_key]
+    limit = args.get("limit", 50 if chat else 100)
+    if (not isinstance(rows, list) or type(limit) is not int
+            or not 1 <= limit <= (100 if chat else 1000) or len(rows) > limit):
+        raise MCPError(_BAD_PAGE)
+    if chat:
+        if any(not isinstance(row, dict) or row.keys() != _CHAT_FIELDS
+               or any(not isinstance(v, str) for v in row.values())
+               or ("shop_name" in args and row["shop_name"] != args["shop_name"]) for row in rows):
+            raise MCPError(_BAD_PAGE)
+    else:
+        summary = page["summary"]
+        if not isinstance(summary, dict) or not summary.get("shop_name") or summary["shop_name"] != args.get("shop_name"):
+            raise MCPError(_BAD_PAGE)
+        if any(not isinstance(row, list) or len(row) != _WIDTHS[name] for row in rows):
+            raise MCPError(_BAD_PAGE)
+        goods = args.get("goods_ids")
+        if name == "query_product_conversations":
+            for row in rows:
+                scope = row[7]
+                if not isinstance(scope, list) or not scope or any(
+                        not isinstance(g, str) or (goods and g not in goods) for g in scope):
+                    raise MCPError(_BAD_PAGE)
+                for links in row[8:10]:
+                    if not isinstance(links, list) or any(
+                            not isinstance(link, list) or len(link) != 2 or link[0] not in scope
+                            or not isinstance(link[1], str) for link in links):
+                        raise MCPError(_BAD_PAGE)
+        elif goods:
+            index = -1 if name == "query_after_sales" else 0
+            if any(row[index] not in goods for row in rows):
+                raise MCPError(_BAD_PAGE)
+    start, end = page["from_date"], page["to_date"]
+    if chat and start is None and end is None and not rows and page["next_cursor"] is None:
+        return None, None
+    try:
+        first, last = date.fromisoformat(start), date.fromisoformat(end)
+    except (TypeError, ValueError):
+        raise MCPError(_BAD_PAGE) from None
+    if (first.isoformat() != start or last.isoformat() != end or first > last
+            or (last - first).days + 1 != args.get("days", 1) or args.get("end_date", end) != end):
+        raise MCPError(_BAD_PAGE)
+    return start, end
+
+
+class MCPClient:
+    def __init__(self, token=None):
+        self._token, self._endpoint, self._trust = _connection(_token() if token is None else token)
+        self._protocol = None
+        self._tools = None
+        self._id = 0
+        self._tls = None
+
+    def _post(self, payload, *, protocol):
+        """The only network transport. HTTPSConnection never follows redirects."""
+        if not re.fullmatch(r"bi_local_[A-Za-z0-9_-]{43}", self._token):
+            raise MCPError("BI 个人令牌格式不正确。")
+        if self._tls is None:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            try:
+                ctx.load_verify_locations(cadata=self._trust)
+            except OSError:
+                raise MCPError("无法加载 BI 专用根证书，请检查 Skill 安装。") from None
+            self._tls = ctx
+        headers = {
+            "Authorization": "Bearer " + self._token,
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        if protocol:
+            headers["MCP-Protocol-Version"] = protocol
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        if len(body) > 32768:
+            raise MCPError("MCP 请求过大，请减少查询参数。")
+        conn = http.client.HTTPSConnection(self._endpoint.hostname, self._endpoint.port, timeout=70, context=self._tls)
+        try:
+            conn.request("POST", self._endpoint.path, body=body, headers=headers)
+            response = conn.getresponse()
+            return response.status, dict(response.getheaders()), response.read(_MAX_RESPONSE + 1)
+        finally:
+            conn.close()
+
+    def _rpc(self, method, params, *, notify=False):
+        payload = {"jsonrpc": "2.0", "method": method, "params": params}
+        if not notify:
+            self._id += 1
+            payload["id"] = self._id
+        for attempt in range(3):
+            try:
+                status, headers, body = self._post(payload, protocol=self._protocol)
+            except ssl.SSLError:
+                raise MCPError("BI HTTPS 证书验证失败，请联系管理员核对根证书和服务器证书。") from None
+            except TimeoutError:
+                raise MCPError(_HTTP_ERRORS[504]) from None
+            except (http.client.HTTPException, OSError, ValueError, TypeError, RecursionError):
+                raise MCPError("无法完成 BI MCP 请求，请核对网络和查询参数。") from None
+            if len(body) > _MAX_RESPONSE:
+                raise MCPError(_HTTP_ERRORS[413])
+            headers = {k.lower(): v for k, v in headers.items()}
+            if status == 429 and attempt < 2:
+                wait = headers.get("retry-after", "")
+                # BI limits each employee to 40 queries over a rolling 60 seconds.
+                time.sleep(max(1, min(int(wait), 120)) if re.fullmatch(r"[0-9]{1,3}", wait) else 61)
+                continue
+            if status != (202 if notify else 200):
+                raise MCPError(_HTTP_ERRORS.get(status, "BI MCP 未正常响应，请检查服务和网络。"))
+            if notify:
+                return None
+            if headers.get("content-type", "").partition(";")[0].lower().strip() != "application/json":
+                raise MCPError(_BAD_REPLY)
+            return _read_result(body, self._id)
+
+    def connect(self) -> set[str]:
+        self._tools = self._protocol = None
+        session = self._rpc("initialize", {
+            "protocolVersion": _VERSIONS[0],
+            "capabilities": {},
+            "clientInfo": {"name": "pdd-after-sales-analysis", "version": "1.0"},
+        })
+        if session.get("protocolVersion") not in _VERSIONS:
+            raise MCPError("当前 BI MCP 协议版本不兼容。")
+        self._protocol = session["protocolVersion"]
+        self._rpc("notifications/initialized", {}, notify=True)
+        tools = self._rpc("tools/list", {}).get("tools")
+        if not isinstance(tools, list) or any(
+            not isinstance(t, dict) or not isinstance(t.get("name"), str) or not t["name"] for t in tools
+        ):
+            raise MCPError(_BAD_REPLY)
+        self._tools = frozenset(t["name"] for t in tools)
+        return set(self._tools)
+
+    def call(self, name, args) -> dict:
+        if name not in _WIDTHS and name != "query_chat_records":
+            raise MCPError("Skill 不支持此 MCP 工具。")
+        if self._tools is None:
+            self.connect()
+        if name not in self._tools:
+            raise MCPError(f"缺少 {name} 权限，请核对 BI 接口授权和店铺范围。")
+        result = self._rpc("tools/call", {"name": name, "arguments": args})
+        if result.get("isError") is not False:
+            raise MCPError("MCP 查询失败，请核对店铺和接口权限、查询范围及数据源状态。")
+        data = result.get("structuredContent")
+        if not isinstance(data, dict):
+            raise MCPError(_BAD_REPLY)
+        return data
+
+    def pages(self, name, args):
+        """Iterate a stable range, including empty conversation days with a next cursor."""
+        params = dict(args)
+        seen = set()
+        if "cursor" in params:
+            if not isinstance(params["cursor"], str) or not _CURSOR.fullmatch(params["cursor"]):
+                raise MCPError(_BAD_PAGE)
+            seen.add(params["cursor"])
+        period = None
+        while True:
+            page = self.call(name, params)
+            dates = _check_page(name, params, page)
+            if period is not None and dates != period:
+                raise MCPError(_BAD_PAGE)
+            period = dates
+            cursor = page["next_cursor"]
+            if cursor is not None:
+                if not isinstance(cursor, str) or not _CURSOR.fullmatch(cursor) or cursor in seen:
+                    raise MCPError("MCP 分页游标无效或重复，请缩小日期范围后重新提取。")
+                seen.add(cursor)
+            yield page
+            if cursor is None:
+                return
+            params = {**params, "cursor": cursor}

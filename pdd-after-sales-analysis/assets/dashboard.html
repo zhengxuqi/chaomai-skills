@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-@@SCRIPT_HASH@@'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>@@TITLE@@</title>
+<style>@@CSS@@</style>
+</head>
+<body>
+<header><div class="wrap bar">
+  <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#087e72"/><path d="M8 23v-6m8 6V9m8 14V13" stroke="white" stroke-width="4" stroke-linecap="round"/></svg>售后分析</div>
+  <nav aria-label="报告导航" id="nav"></nav>
+  <button id="print" class="outline"></button>
+</div></header>
+<main class="wrap" id="main"><noscript>请在本地浏览器允许 JavaScript 后查看报告。</noscript></main>
+<footer class="wrap" id="footer"></footer>
+<dialog id="drawer" aria-labelledby="drawer-title"></dialog>
+<div id="toast" role="status"></div>
+<script type="application/json" id="report">@@REPORT@@</script>
+<script>@@JS@@</script>
+</body>
+</html>

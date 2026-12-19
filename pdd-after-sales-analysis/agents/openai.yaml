@@ -1,0 +1,4 @@
+interface:
+  display_name: "拼多多商品售后分析"
+  short_description: "通过 BI 个人授权查询拼多多售后，生成可查看问题、趋势和聊天证据的离线运营看板"
+  default_prompt: "使用 $pdd-after-sales-analysis 通过我的 BI MCP 权限分析拼多多商品的产品问题与售后进展，同店多款合并为一个可查看单品证据的离线 HTML 对比看板。"
