@@ -16,7 +16,7 @@ import tempfile
 import time
 from zipfile import ZipFile
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 _ROOT = Path(__file__).resolve().parents[1]
 _NAME = "pdd-after-sales-analysis"
 _RELEASE = "release.json"

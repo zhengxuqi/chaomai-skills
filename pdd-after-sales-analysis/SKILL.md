@@ -9,11 +9,11 @@ description: 分析拼多多单品、多款商品或全店的订单、客服聊�
 
 ## 安装和个人授权
 
-当前版本为 v1.2.0。安装后检查 SKILL.md、release.json、scripts、assets 和 references 是否齐全，新开对话加载 Skill。默认生成 HTML 只需 Python 3.10+，无须安装数据库驱动或另行注册 MCP 服务器。WorkBuddy 等客户端使用其实际安装的 Skill 目录。
+当前版本为 v1.2.1。安装后检查 SKILL.md、release.json、scripts、assets 和 references 是否齐全，新开对话加载 Skill。默认生成 HTML 只需 Python 3.10+，无须安装数据库驱动或另行注册 MCP 服务器。WorkBuddy 等客户端使用其实际安装的 Skill 目录。
 
 新分析由 extract.py 随 BI 连接检查版本，发现更高版本时从公开 GitHub 下载，按 BI 指定的清单校验后继续分析。保留已有个人配置、服务地址和证书。旧版首次升级需安装一次 v1.2.0 或更高版本。恢复断点、审阅和导出不触发更新。无法下载、校验失败或本地程序有改动时沿用原版。可用环境变量 `PDD_SKILL_AUTO_UPDATE=0` 关闭。不要另外下载脚本或把连接码发给 GitHub。
 
-新查询一律通过 BI 的 HTTPS MCP 使用员工个人令牌。受账号状态、BI 店铺、MCP 店铺及接口授权共同限制。完整分析须具备 `query_products`、`query_orders`、`query_after_sales`、`query_product_conversations` 和 `query_chat_records`。商品会话接口依赖聊天权限。缺少授权时列明所缺接口或店铺，请管理员核对，不改权限、不直连数据库、不借用他人令牌。
+新查询一律通过 BI 的 HTTPS MCP 使用员工个人令牌。受账号状态、BI 店铺、MCP 店铺及接口授权共同限制。完整分析须具备 `query_products`、`query_orders`、`query_after_sales`、`query_product_conversations` 和 `query_chat_records`。如需补充聚水潭款式编码/商品编码，可另行申请只读工具 `query_jst_shop_products`（可选，不影响离线提取流程）。商品会话接口依赖聊天权限。缺少授权时列明所缺接口或店铺，请管理员核对，不改权限、不直连数据库、不借用他人令牌。
 
 在超迈 BI 个人 MCP 连接页第 2 步完成个人授权和环境配置。客户端依次读取 BI_MCP_TOKEN、BI_MCP_TOKEN_FILE 指定的受限文件、Windows 加密凭据。GitHub 版本须提供完整连接码。缺少连接码时，指导本人展开「手动配置」并点击「复制连接码」，在本机交互终端执行下方命令并在隐藏提示处粘贴。程序校验服务地址、证书和授权清单后为当前 Windows 用户加密保存。禁止索取或回显凭据，禁止写入脚本、命令参数、安装包、报告或日志。凭据撤销后需重新绑定。第 3 步提供提问示例。
 
@@ -63,6 +63,26 @@ python -B -X utf8 "$s/run.py" review "$job"
 - 优先给每款起一个能区分商品的短名称，前两条结论会展示在总览。统一相同问题的命名，不同症状分别保留。重叠会话逐款核实归属，整批问题数及 S 级线索按会话去重。热力图按问题会话数着色，类别可重叠，趋势图最多同时显示该指标前六款。
 - 下单时间在区间内，支付状态为 2 或 4 的订单按订单号去重，含后续退款。已支付件数按这些订单的商品数量合计。售后申请率的分子为其中有期内平台申请的订单数，分母为上述已支付订单数。发货后申请率沿用同一分母。缺少支付状态、未取得平台申请、金额不全或分母为零时，对应指标显示“—”。
 - 申请张数、申请原因和退款金额按期内发起的申请统计，含期前下单的关联订单。仅累计快照中已退款成功的申请金额，分转元。不能把申请率解释为退货率、质量问题率或实收损失。缺口和异常优先说明。
+
+## 关联聚水潭商品与款式编码（可选）
+
+当分析结果或运营复核需要聚水潭款式编码、系统商品编码或组合装构成时，可在拿到拼多多商品 ID（`goods_id`）后调用只读工具 `query_jst_shop_products`（仅读取绿联 `.59/appdb` 视图 `analysis.mcp_jst_shop_products`，不含近 30 日毛利率及内部导入元数据）：
+
+- **权限要求**：管理员自动拥有；普通员工需在 BI 后台 MCP 权限页额外勾选 `查询聚水潭店铺商品资料`（`query_jst_shop_products`），且仅可查询本人已授权的拼多多店铺（当前覆盖已纳管的 16 家店铺）。
+- **常用调用参数**：
+  - `product_ids`：最多 100 个纯数字拼多多商品 ID 字符串（对应 `goods_id`）；也可按 `shop_name`、`platform_shop_product_codes`、`online_style_codes`、`system_product_codes`、`jst_style_codes`、`jst_match_types`、`is_combine`、`listed_only` 筛选；
+  - `columns`：按需自选返回列（共 41 列可选；省略时返回默认 18 个高频字段）；
+  - `limit`（1–500，默认 100）与 `cursor`（`next_cursor` 非空时保持原查询条件继续翻页）。
+- **关键编码口径**：
+  - `online_style_code`：线上款式编码（拼多多在售及历史链接均较完整）；
+  - `system_product_code`：聚水潭系统商品/SKU 编码；
+  - `jst_style_code`：有效聚水潭款式编码（优先单品 `style_code` 并自动排除 `舍弃编码`，其次组合装 `combine_style_code`）；
+  - `jst_style_code_discarded`：为 `true` 时表示单品原 `style_code` 为舍弃编码，`jst_style_code` 已置空（原值保留在 `jst_single_style_code_raw`）；
+  - `is_combine` / `jst_combine_style_code` / `jst_component_sku_ids` / `jst_component_style_codes`：组合装标记、组合款式编码及子商品列表。
+- **使用提醒**：
+  - 同一 `product_id` 可能对应多条 SKU 记录，按商品汇总款式编码时请先去重，避免重复计数；
+  - `.59` 中三张聚水潭表当前为同步快照，报告中请注明返回的 `data_as_of` 时间；
+  - 当前 `extract.py` 离线提取流程尚未自动合并此工具，对话查询时由 AI 直接联查；若其他员工使用旧版 Skill 客户端，需同步更新 `scripts/mcp_client.py` 与 `scripts/stdio.py`（或直连 HTTPS MCP）。
 
 ## 导出与交付
 

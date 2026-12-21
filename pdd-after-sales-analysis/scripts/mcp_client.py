@@ -28,6 +28,42 @@ _WIDTHS = {
     "query_products": 2, "query_orders": 10, "query_after_sales": 10,
     "query_product_conversations": 11,
 }
+_JST_TOOL = "query_jst_shop_products"
+_JST_DATASET = "mcp_jst_shop_products"
+_JST_FIELDS = (
+    "platform_code", "platform", "core_shop_id", "jst_shop_id", "shop_name",
+    "product_id", "platform_shop_product_code", "online_style_code",
+    "online_product_code", "system_product_code", "system_product_name",
+    "online_product_name", "online_color_spec", "jst_match_type", "is_combine",
+    "jst_style_code", "jst_single_style_code_raw", "jst_style_code_discarded",
+    "jst_combine_style_code", "jst_component_sku_ids", "jst_component_style_codes",
+    "jst_product_status", "shop_link_listing_status", "shop_price",
+    "group_order_price", "online_stock", "in_stock_quantity", "shipping_mode",
+    "in_stock_shipping_hours", "stock_sync_status", "sales_yesterday",
+    "sales_last_3_days", "sales_last_7_days", "sales_last_15_days",
+    "sales_last_30_days", "payment_refund_rate_last_14_days", "image_url",
+    "style_image_url", "platform_product_created_at", "last_updated_at",
+    "imported_at",
+)
+_JST_FIELD_SET = frozenset(_JST_FIELDS)
+_JST_DEFAULT_COLUMNS = (
+    "shop_name", "core_shop_id", "product_id", "platform_shop_product_code",
+    "online_style_code", "online_product_code", "system_product_code",
+    "system_product_name", "online_product_name", "online_color_spec",
+    "jst_match_type", "is_combine", "jst_style_code", "jst_style_code_discarded",
+    "jst_combine_style_code", "jst_component_sku_ids", "jst_component_style_codes",
+    "shop_link_listing_status",
+)
+_JST_MATCH_TYPES = frozenset(("single", "combine", "both", "no_system_code", "unmatched"))
+_JST_BOOL_FIELDS = frozenset(("is_combine", "jst_style_code_discarded"))
+_JST_INT_FIELDS = frozenset((
+    "core_shop_id", "online_stock", "in_stock_quantity",
+    "sales_yesterday", "sales_last_3_days", "sales_last_7_days",
+    "sales_last_15_days", "sales_last_30_days",
+))
+_JST_ARRAY_FIELDS = frozenset(("jst_component_sku_ids", "jst_component_style_codes"))
+_JST_KEYS = frozenset(("dataset", "data_as_of", "columns", "rows", "row_count", "next_cursor"))
+_ALLOWED_TOOLS = frozenset(_WIDTHS) | {"query_chat_records", _JST_TOOL}
 _MAX_RESPONSE = 6 * 1024 * 1024
 _CHAT_FIELDS = {"shop_name", "platform", "thread_id", "message_time", "sender_type", "content_type", "text"}
 _CURSOR = re.compile(r"[A-Za-z0-9_-]{1,1024}")
@@ -135,7 +171,66 @@ def _read_result(body, rpc_id):
     return obj["result"]
 
 
+def _check_jst_value(field, value):
+    if value is None:
+        return True
+    if field in _JST_BOOL_FIELDS:
+        return type(value) is bool
+    if field in _JST_INT_FIELDS:
+        return type(value) is int
+    if field in _JST_ARRAY_FIELDS:
+        return isinstance(value, list) and all(isinstance(item, str) for item in value)
+    if field in ("shop_price", "group_order_price", "payment_refund_rate_last_14_days"):
+        return isinstance(value, (str, int, float)) and type(value) is not bool
+    return isinstance(value, str)
+
+
+def _check_jst_page(args, page):
+    if not isinstance(page, dict) or page.keys() != _JST_KEYS or page["dataset"] != _JST_DATASET:
+        raise MCPError(_BAD_PAGE)
+    expected_cols = args.get("columns", list(_JST_DEFAULT_COLUMNS))
+    if (not isinstance(expected_cols, list) or not expected_cols
+            or any(not isinstance(c, str) or c not in _JST_FIELD_SET for c in expected_cols)
+            or len(set(expected_cols)) != len(expected_cols)):
+        raise MCPError(_BAD_PAGE)
+    cols = page["columns"]
+    if not isinstance(cols, list) or cols != expected_cols:
+        raise MCPError(_BAD_PAGE)
+    rows = page["rows"]
+    limit = args.get("limit", 100)
+    if (not isinstance(rows, list) or type(limit) is not int or not 1 <= limit <= 500
+            or len(rows) > limit or page["row_count"] != len(rows)):
+        raise MCPError(_BAD_PAGE)
+    data_as_of = page["data_as_of"]
+    if data_as_of is not None and not isinstance(data_as_of, str):
+        raise MCPError(_BAD_PAGE)
+    expected_keys = set(cols)
+    product_ids = set(args["product_ids"]) if "product_ids" in args else None
+    shop_name = args.get("shop_name")
+    match_types = set(args["jst_match_types"]) if "jst_match_types" in args else None
+    for row in rows:
+        if not isinstance(row, dict) or row.keys() != expected_keys:
+            raise MCPError(_BAD_PAGE)
+        if any(not _check_jst_value(col, row[col]) for col in cols):
+            raise MCPError(_BAD_PAGE)
+        if shop_name is not None and "shop_name" in row and row["shop_name"] != shop_name:
+            raise MCPError(_BAD_PAGE)
+        if product_ids is not None and "product_id" in row and row["product_id"] not in product_ids:
+            raise MCPError(_BAD_PAGE)
+        if "jst_match_type" in row and row["jst_match_type"] not in _JST_MATCH_TYPES:
+            raise MCPError(_BAD_PAGE)
+        if match_types is not None and "jst_match_type" in row and row["jst_match_type"] not in match_types:
+            raise MCPError(_BAD_PAGE)
+        if "is_combine" in args and "is_combine" in row and row["is_combine"] is not args["is_combine"]:
+            raise MCPError(_BAD_PAGE)
+        if args.get("listed_only") and "shop_link_listing_status" in row and row["shop_link_listing_status"] != "是":
+            raise MCPError(_BAD_PAGE)
+    return _JST_DATASET
+
+
 def _check_page(name, args, page):
+    if name == _JST_TOOL:
+        return _check_jst_page(args, page)
     chat = name == "query_chat_records"
     data_key = "messages" if chat else "rows"
     keys = {"from_date", "to_date", data_key, "next_cursor"}
@@ -323,7 +418,7 @@ class MCPClient:
         return set(self._tools)
 
     def call(self, name, args) -> dict:
-        if name not in _WIDTHS and name != "query_chat_records":
+        if name not in _ALLOWED_TOOLS:
             raise MCPError("Skill 不支持此 MCP 工具。")
         if self._tools is None:
             self.connect()

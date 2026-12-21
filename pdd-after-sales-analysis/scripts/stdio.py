@@ -6,7 +6,7 @@ from pathlib import Path
 
 if sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mcp_client import MCPClient, MCPError, _WIDTHS, _VERSIONS
+from mcp_client import MCPClient, MCPError, _ALLOWED_TOOLS, _VERSIONS
 
 
 def dispatch(msg, create=MCPClient):
@@ -23,7 +23,7 @@ def dispatch(msg, create=MCPClient):
         }
     if method == "ping":
         return {}
-    allowed = set(_WIDTHS) | {"query_chat_records"}
+    allowed = _ALLOWED_TOOLS
     if method == "tools/list":
         try:
             c = create()

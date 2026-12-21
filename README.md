@@ -5,7 +5,7 @@
 把下面的指令发给 WorkBuddy、Codex 等支持 Skill 的 AI 客户端。
 
 ```text
-请从 https://github.com/zhengxuqi/chaomai-skills/tree/v1.2.0/pdd-after-sales-analysis 安装或更新拼多多售后分析 Skill，保留个人配置，不要显示令牌。
+请从 https://github.com/zhengxuqi/chaomai-skills/tree/v1.2.1/pdd-after-sales-analysis 安装或更新拼多多售后分析 Skill，保留个人配置，不要显示令牌。
 ```
 
 安装后新开一个对话。默认 HTML 报告需要 Python 3.10 或更高版本。完整操作步骤见 [SKILL.md](pdd-after-sales-analysis/SKILL.md)。
